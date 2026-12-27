@@ -105,6 +105,45 @@
       pointer-events: none;
     }
 
+    @media (min-width: 760px) and (min-aspect-ratio: 6/5) {
+      body { place-items: stretch; }
+
+      #stage {
+        width: 100vw;
+        width: 100dvw;
+        height: 100vh;
+        height: 100dvh;
+        aspect-ratio: auto;
+        box-shadow: none;
+      }
+
+      .title,
+      .subtitle {
+        left: clamp(32px, 7vw, 110px);
+        width: auto;
+        padding: 0;
+        text-align: left;
+      }
+
+      .title {
+        top: max(42px, 7vh);
+        font-size: clamp(11px, 0.9vw, 14px);
+      }
+
+      .subtitle {
+        top: calc(max(42px, 7vh) + 27px);
+      }
+
+      .hint {
+        right: clamp(32px, 7vw, 110px);
+        bottom: max(38px, 7vh);
+        left: auto;
+        width: auto;
+        padding: 0;
+        text-align: right;
+      }
+    }
+
     @media (prefers-reduced-motion: reduce) {
       #stage { box-shadow: 0 0 0 1px #dcb4ff18; }
     }
