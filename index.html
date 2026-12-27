@@ -43,7 +43,6 @@
       overflow: hidden;
       isolation: isolate;
       background: radial-gradient(ellipse at 50% 46%, #110b17 0, #08060d 56%, #050409 100%);
-      box-shadow: 0 0 90px #130a1c88, 0 0 0 1px #dcb4ff18;
     }
 
     canvas {
@@ -105,7 +104,7 @@
       pointer-events: none;
     }
 
-    @media (min-width: 760px) and (min-aspect-ratio: 6/5) {
+    @media (min-width: 760px) and (hover: hover) and (pointer: fine) {
       body { place-items: stretch; }
 
       #stage {
@@ -144,9 +143,6 @@
       }
     }
 
-    @media (prefers-reduced-motion: reduce) {
-      #stage { box-shadow: 0 0 0 1px #dcb4ff18; }
-    }
   </style>
 </head>
 <body>
