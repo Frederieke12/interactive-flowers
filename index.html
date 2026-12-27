@@ -182,11 +182,19 @@
         uniform mat4 uView;
         uniform mat4 uRotation;
         uniform vec2 uViewport;
+        uniform float uTime;
+        uniform float uSway;
         out vec4 vColor;
         out float vGlow;
         out float vLight;
         void main() {
-          vec4 rotated = uRotation * vec4(aPosition, 1.0);
+          float swayWeight = smoothstep(-2.5, 1.6, aPosition.y) * uSway;
+          float phase = uTime * 0.9 + aPosition.y * 0.36 + aPosition.z * 0.2;
+          vec3 animatedPosition = aPosition;
+          animatedPosition.x += sin(phase) * 0.065 * swayWeight;
+          animatedPosition.z += cos(uTime * 0.63 + aPosition.y * 0.3)
+            * 0.035 * swayWeight;
+          vec4 rotated = uRotation * vec4(animatedPosition, 1.0);
           vec4 viewPosition = uView * rotated;
           gl_Position = uProjection * viewPosition;
           vec3 normal = normalize(mat3(uRotation) * aNormal);
@@ -722,6 +730,8 @@
       const viewLocation = gl.getUniformLocation(program, "uView");
       const rotationLocation = gl.getUniformLocation(program, "uRotation");
       const viewportLocation = gl.getUniformLocation(program, "uViewport");
+      const timeLocation = gl.getUniformLocation(program, "uTime");
+      const swayLocation = gl.getUniformLocation(program, "uSway");
       let width = 0;
       let height = 0;
       let yaw = -0.10;
@@ -857,6 +867,8 @@
         gl.uniformMatrix4fv(viewLocation, false, viewMatrix(distance));
         gl.uniformMatrix4fv(rotationLocation, false, rotationMatrix(yaw, pitch));
         gl.uniform2f(viewportLocation, width, height);
+        gl.uniform1f(timeLocation, now / 1000);
+        gl.uniform1f(swayLocation, reducedMotion ? 0 : 1);
         gl.bindVertexArray(vao);
         gl.drawArrays(gl.POINTS, 0, points.count);
         gl.bindVertexArray(null);
