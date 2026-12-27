@@ -113,7 +113,6 @@
         height: 100vh;
         height: 100dvh;
         aspect-ratio: auto;
-        box-shadow: none;
       }
 
       .title,
@@ -248,20 +247,22 @@
         return program;
       }
 
+      const POINT_STRIDE = 12;
+
       class PointCloud {
         constructor() {
-          this.data = new Float32Array(100000 * 12);
+          this.data = new Float32Array(100000 * POINT_STRIDE);
           this.count = 0;
         }
 
         add(position, normal, color, size, glow = 0, alpha = 1) {
-          const needed = (this.count + 1) * 12;
+          const needed = (this.count + 1) * POINT_STRIDE;
           if (needed > this.data.length) {
             const expanded = new Float32Array(Math.max(needed, this.data.length * 1.65));
             expanded.set(this.data);
             this.data = expanded;
           }
-          const i = this.count * 12;
+          const i = this.count * POINT_STRIDE;
           this.data[i] = position[0];
           this.data[i + 1] = position[1];
           this.data[i + 2] = position[2];
@@ -486,7 +487,7 @@
         }
       }
 
-      function addFlowerCenter(cloud, center, basis, scale, seed, palette) {
+      function addFlowerCenter(cloud, center, basis, scale, seed) {
         const rng = random(seed + 51);
         for (let ring = 0; ring < 14; ring++) {
           const radius = 0.035 + ring * 0.012;
@@ -545,7 +546,7 @@
           addPetal(cloud, flower.center, basis, angle, flower.scale, palette,
             seed + i * 13, wilt * (0.7 + (i % 3) * 0.18), i);
         }
-        addFlowerCenter(cloud, flower.center, basis, flower.scale, seed, palette);
+        addFlowerCenter(cloud, flower.center, basis, flower.scale, seed);
       }
 
       function bezier(a, b, c, d, t) {
@@ -700,8 +701,9 @@
       const buffer = gl.createBuffer();
       gl.bindVertexArray(vao);
       gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
-      gl.bufferData(gl.ARRAY_BUFFER, points.data.subarray(0, points.count * 12), gl.STATIC_DRAW);
-      const stride = 12 * Float32Array.BYTES_PER_ELEMENT;
+      gl.bufferData(gl.ARRAY_BUFFER,
+        points.data.subarray(0, points.count * POINT_STRIDE), gl.STATIC_DRAW);
+      const stride = POINT_STRIDE * Float32Array.BYTES_PER_ELEMENT;
       const attributes = [
         { location: 0, size: 3, offset: 0 },
         { location: 1, size: 3, offset: 3 },
@@ -729,10 +731,10 @@
       let pitchVelocity = 0;
       let lastInput = performance.now();
       let previousFrame = lastInput;
-      let reducedMotion = matchMedia("(prefers-reduced-motion: reduce)").matches;
+      const motionPreference = matchMedia("(prefers-reduced-motion: reduce)");
+      let reducedMotion = motionPreference.matches;
       const pointers = new Map();
       let pinchDistance = 0;
-      let active = false;
 
       function resize() {
         const pixelRatio = Math.min(window.devicePixelRatio || 1, 1.6);
@@ -762,7 +764,6 @@
         if (event.pointerType === "mouse" && event.button !== 0) return;
         canvas.setPointerCapture(event.pointerId);
         pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
-        active = true;
         lastInput = performance.now();
         yawVelocity = 0;
         pitchVelocity = 0;
@@ -805,7 +806,6 @@
           yawVelocity = 0;
           pitchVelocity = 0;
         } else if (pointers.size === 0) {
-          active = false;
           lastInput = performance.now();
         }
       }
@@ -818,11 +818,11 @@
         zoomBy(Math.exp(event.deltaY * 0.0012));
       }, { passive: false });
 
-      document.addEventListener("visibilitychange", () => {
-        previousFrame = performance.now();
+      motionPreference.addEventListener("change", event => {
+        reducedMotion = event.matches;
       });
       document.addEventListener("visibilitychange", () => {
-        reducedMotion = matchMedia("(prefers-reduced-motion: reduce)").matches;
+        previousFrame = performance.now();
       });
 
       function render(now) {
@@ -830,7 +830,7 @@
         resize();
         const delta = Math.min((now - previousFrame) / 16.6667, 2.5);
         previousFrame = now;
-        if (!active && document.visibilityState === "visible") {
+        if (pointers.size === 0 && document.visibilityState === "visible") {
           yaw += yawVelocity * delta;
           pitch = clamp(pitch + pitchVelocity * delta, -Math.PI / 3, Math.PI / 3);
           const damping = Math.pow(0.92, delta);
