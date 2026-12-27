@@ -1,0 +1,866 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+  <meta name="theme-color" content="#08050c">
+  <title>Stargazer — Interactive Flowers</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      font-family: "Avenir Next", Avenir, "Segoe UI", sans-serif;
+      background: #08050c;
+      color: #f1e7f2;
+      font-synthesis: none;
+      text-rendering: optimizeLegibility;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    * { box-sizing: border-box; }
+
+    html, body {
+      width: 100%;
+      height: 100%;
+      margin: 0;
+      overflow: hidden;
+      overscroll-behavior: none;
+    }
+
+    body {
+      display: grid;
+      place-items: center;
+      background:
+        radial-gradient(ellipse at 50% 48%, #160b1c 0, #0b0710 44%, #050409 100%);
+    }
+
+    #stage {
+      position: relative;
+      width: min(100vw, 56.25vh);
+      width: min(100vw, 56.25dvh);
+      height: min(100vh, 177.7778vw);
+      height: min(100dvh, 177.7778vw);
+      aspect-ratio: 9 / 16;
+      overflow: hidden;
+      isolation: isolate;
+      background: radial-gradient(ellipse at 50% 46%, #110b17 0, #08060d 56%, #050409 100%);
+      box-shadow: 0 0 90px #130a1c88, 0 0 0 1px #dcb4ff18;
+    }
+
+    canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+      touch-action: none;
+      cursor: grab;
+      -webkit-tap-highlight-color: transparent;
+    }
+
+    canvas:active { cursor: grabbing; }
+
+    .label {
+      position: absolute;
+      z-index: 1;
+      left: 0;
+      width: 100%;
+      padding-inline: 8%;
+      pointer-events: none;
+      text-align: center;
+      text-shadow: 0 1px 14px #09050e, 0 0 28px #130b1d;
+    }
+
+    .title {
+      top: max(4.5%, env(safe-area-inset-top));
+      font-size: clamp(10px, 2.4vw, 13px);
+      font-weight: 500;
+      letter-spacing: .34em;
+      text-transform: uppercase;
+      color: #f2e8fa;
+    }
+
+    .subtitle {
+      top: calc(max(4.5%, env(safe-area-inset-top)) + 25px);
+      font-size: clamp(8px, 1.8vw, 10px);
+      letter-spacing: .18em;
+      color: #c9afd8;
+      opacity: .8;
+    }
+
+    .hint {
+      bottom: max(4.5%, env(safe-area-inset-bottom));
+      font-size: clamp(8px, 1.8vw, 10px);
+      letter-spacing: .18em;
+      color: #d7c2e2;
+      opacity: .72;
+    }
+
+    #message {
+      position: absolute;
+      z-index: 2;
+      inset: 45% 10% auto;
+      margin: 0;
+      color: #f4dff4;
+      font-size: 13px;
+      line-height: 1.6;
+      text-align: center;
+      pointer-events: none;
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      #stage { box-shadow: 0 0 0 1px #dcb4ff18; }
+    }
+  </style>
+</head>
+<body>
+  <main id="stage" aria-label="Interactive three-dimensional bouquet of stargazer lilies">
+    <canvas id="bouquet" aria-label="Drag to rotate the bouquet; use the wheel or pinch to zoom"></canvas>
+    <div class="label title">Stargazer</div>
+    <div class="label subtitle">A study in living light</div>
+    <div class="label hint">Drag to orbit &nbsp;·&nbsp; Pinch or scroll to zoom</div>
+    <p id="message" role="status" hidden></p>
+  </main>
+  <script>
+    (() => {
+      "use strict";
+
+      const canvas = document.querySelector("#bouquet");
+      const stage = document.querySelector("#stage");
+      const message = document.querySelector("#message");
+      const gl = canvas.getContext("webgl2", {
+        alpha: false,
+        antialias: true,
+        powerPreference: "high-performance"
+      });
+
+      if (!gl) {
+        message.textContent = "This bouquet needs a browser with WebGL 2 support.";
+        message.hidden = false;
+        return;
+      }
+
+      const vertexSource = `#version 300 es
+        precision highp float;
+        layout(location=0) in vec3 aPosition;
+        layout(location=1) in vec3 aNormal;
+        layout(location=2) in vec4 aColor;
+        layout(location=3) in float aSize;
+        layout(location=4) in float aGlow;
+        uniform mat4 uProjection;
+        uniform mat4 uView;
+        uniform mat4 uRotation;
+        uniform vec2 uViewport;
+        out vec4 vColor;
+        out float vGlow;
+        out float vLight;
+        void main() {
+          vec4 rotated = uRotation * vec4(aPosition, 1.0);
+          vec4 viewPosition = uView * rotated;
+          gl_Position = uProjection * viewPosition;
+          vec3 normal = normalize(mat3(uRotation) * aNormal);
+          vec3 lightDir = normalize(vec3(-0.45, 0.72, 0.9));
+          float diffuse = max(dot(normal, lightDir), 0.0);
+          float ambient = 0.37 + 0.12 * max(normal.z, 0.0);
+          vLight = ambient + diffuse * 0.72;
+          vColor = aColor;
+          vGlow = aGlow;
+          float depth = max(-viewPosition.z, 0.1);
+          gl_PointSize = clamp(aSize * uViewport.y / (2.0 * 0.384 * depth), 1.0, 9.0);
+        }`;
+
+      const fragmentSource = `#version 300 es
+        precision highp float;
+        in vec4 vColor;
+        in float vGlow;
+        in float vLight;
+        out vec4 outColor;
+        void main() {
+          vec2 centered = gl_PointCoord - 0.5;
+          float radius = length(centered);
+          float dotMask = 1.0 - smoothstep(0.34, 0.5, radius);
+          if (dotMask < 0.02) discard;
+          float halo = exp(-radius * radius * 30.0) * vGlow;
+          vec3 lit = vColor.rgb * vLight;
+          vec3 color = mix(lit, vColor.rgb * 1.22, vGlow * 0.8);
+          color += vColor.rgb * halo * 0.8;
+          outColor = vec4(color, vColor.a * dotMask);
+        }`;
+
+      function makeShader(type, source) {
+        const shader = gl.createShader(type);
+        gl.shaderSource(shader, source);
+        gl.compileShader(shader);
+        if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
+          const error = gl.getShaderInfoLog(shader);
+          gl.deleteShader(shader);
+          throw new Error(`Shader compilation failed: ${error}`);
+        }
+        return shader;
+      }
+
+      function makeProgram() {
+        const program = gl.createProgram();
+        const vertex = makeShader(gl.VERTEX_SHADER, vertexSource);
+        const fragment = makeShader(gl.FRAGMENT_SHADER, fragmentSource);
+        gl.attachShader(program, vertex);
+        gl.attachShader(program, fragment);
+        gl.linkProgram(program);
+        gl.deleteShader(vertex);
+        gl.deleteShader(fragment);
+        if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
+          const error = gl.getProgramInfoLog(program);
+          gl.deleteProgram(program);
+          throw new Error(`WebGL program link failed: ${error}`);
+        }
+        return program;
+      }
+
+      class PointCloud {
+        constructor() {
+          this.data = new Float32Array(100000 * 12);
+          this.count = 0;
+        }
+
+        add(position, normal, color, size, glow = 0, alpha = 1) {
+          const needed = (this.count + 1) * 12;
+          if (needed > this.data.length) {
+            const expanded = new Float32Array(Math.max(needed, this.data.length * 1.65));
+            expanded.set(this.data);
+            this.data = expanded;
+          }
+          const i = this.count * 12;
+          this.data[i] = position[0];
+          this.data[i + 1] = position[1];
+          this.data[i + 2] = position[2];
+          this.data[i + 3] = normal[0];
+          this.data[i + 4] = normal[1];
+          this.data[i + 5] = normal[2];
+          this.data[i + 6] = color[0];
+          this.data[i + 7] = color[1];
+          this.data[i + 8] = color[2];
+          this.data[i + 9] = alpha;
+          this.data[i + 10] = size;
+          this.data[i + 11] = glow;
+          this.count++;
+        }
+      }
+
+      const add = (a, b) => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
+      const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+      const mul = (a, s) => [a[0] * s, a[1] * s, a[2] * s];
+      const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+      const cross = (a, b) => [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0]
+      ];
+      const norm = a => {
+        const length = Math.hypot(a[0], a[1], a[2]) || 1;
+        return [a[0] / length, a[1] / length, a[2] / length];
+      };
+      const mix = (a, b, t) => a + (b - a) * t;
+      const clamp = (x, lo, hi) => Math.max(lo, Math.min(hi, x));
+      const smooth = (a, b, x) => {
+        const t = clamp((x - a) / (b - a), 0, 1);
+        return t * t * (3 - 2 * t);
+      };
+
+      function random(seed) {
+        let value = seed >>> 0;
+        return () => {
+          value = (value * 1664525 + 1013904223) >>> 0;
+          return value / 4294967296;
+        };
+      }
+
+      function flowerBasis(direction) {
+        const normal = norm(direction);
+        let right = cross([0, 1, 0], normal);
+        if (Math.hypot(...right) < 0.001) right = [1, 0, 0];
+        right = norm(right);
+        const up = norm(cross(normal, right));
+        return { right, up, normal };
+      }
+
+      function localToWorld(center, basis, point) {
+        return add(center, add(
+          mul(basis.right, point[0]),
+          add(mul(basis.up, point[1]), mul(basis.normal, point[2]))
+        ));
+      }
+
+      function localNormalToWorld(basis, normal) {
+        return norm(add(
+          mul(basis.right, normal[0]),
+          add(mul(basis.up, normal[1]), mul(basis.normal, normal[2]))
+        ));
+      }
+
+      function petalPoint(u, v, angle, length, width, phase, wilt) {
+        const radial = [Math.cos(angle), Math.sin(angle)];
+        const side = [-radial[1], radial[0]];
+        const shape = Math.pow(Math.max(0, Math.sin(Math.PI * u)), 0.68) * (0.75 + 0.25 * u);
+        const halfWidth = width * shape * (0.87 + 0.13 * u);
+        const edgeWave = 0.014 * Math.sin(u * 39 + phase + v * 3.5) * u;
+        const lateral = v * halfWidth + edgeWave;
+        const radius = length * u + 0.035 * Math.sin(u * 2 * Math.PI + phase) * u;
+        const z = 0.018 + 0.17 * Math.sin(Math.PI * u) - 0.52 * u * u
+          + 0.17 * v * v * Math.sin(Math.PI * u)
+          + 0.045 * Math.sin(u * 7.5 + phase) * u
+          - wilt * 0.34 * Math.pow(u, 1.18);
+        const position = [
+          radial[0] * radius + side[0] * lateral,
+          radial[1] * radius + side[1] * lateral,
+          z
+        ];
+        const dzdu = 0.17 * Math.PI * Math.cos(Math.PI * u) - 1.04 * u
+          + 0.17 * v * v * Math.PI * Math.cos(Math.PI * u)
+          + 0.045 * (7.5 * Math.cos(u * 7.5 + phase) * u + Math.sin(u * 7.5 + phase))
+          - wilt * 0.34 * 1.18 * Math.pow(Math.max(u, 0.0001), 0.18);
+        const dzdr = dzdu / length;
+        const dzdl = (halfWidth > 0.008)
+          ? 0.34 * v * Math.sin(Math.PI * u) / halfWidth
+          : 0;
+        const normal = norm([
+          -radial[0] * dzdr - side[0] * dzdl,
+          -radial[1] * dzdr - side[1] * dzdl,
+          1
+        ]);
+        return { position, normal, halfWidth, radial, side };
+      }
+
+      function colorPetal(u, v, seed, palette) {
+        const edge = smooth(0.60, 1.0, Math.abs(v));
+        const throat = 1 - smooth(0.055, 0.38, u);
+        const speckle = Math.sin(seed * 19.17 + u * 187 + v * 93) * 0.035;
+        const heart = [0.73, 0.66, 0.18];
+        const throatColor = [mix(heart[0], palette.base[0], smooth(0.08, 0.72, u)),
+          mix(heart[1], palette.base[1], smooth(0.08, 0.72, u)),
+          mix(heart[2], palette.base[2], smooth(0.08, 0.72, u))];
+        return [0, 1, 2].map(channel => {
+          const petal = mix(palette.base[channel], palette.edge[channel], edge);
+          return clamp(mix(petal, throatColor[channel], throat * 0.92) + speckle, 0.01, 1);
+        });
+      }
+
+      function addPetal(cloud, center, basis, angle, scale, palette, seed, wilt, petalIndex) {
+        const randomize = random(seed * 119 + petalIndex * 947);
+        const length = scale * (petalIndex % 2 ? 1.25 : 1.35) * (1 - wilt * 0.12);
+        const width = scale * (petalIndex % 2 ? 0.34 : 0.375);
+        const uSteps = 104;
+        const vSteps = 44;
+        for (let iu = 1; iu < uSteps; iu++) {
+          const u = iu / uSteps;
+          for (let iv = 0; iv <= vSteps; iv++) {
+            const v = -1 + 2 * iv / vSteps;
+            const sample = petalPoint(u, v, angle, length, width, seed + petalIndex, wilt);
+            const point = localToWorld(center, basis, sample.position);
+            const normal = localNormalToWorld(basis, sample.normal);
+            const color = colorPetal(u, v, seed + petalIndex, palette);
+            const size = 0.022 + randomize() * 0.013;
+            cloud.add(point, normal, color, size, 0.015);
+            const backColor = [
+              color[0] * 0.76 + 0.04,
+              color[1] * 0.72 + 0.015,
+              color[2] * 0.78 + 0.025
+            ];
+            cloud.add(sub(point, mul(normal, 0.012)), mul(normal, -1), backColor, size * 0.98, 0.01);
+          }
+        }
+
+        for (let sideSign of [-1, 1]) {
+          for (let i = 0; i <= 118; i++) {
+            const u = 0.025 + 0.95 * i / 118;
+            const sample = petalPoint(u, sideSign, angle, length, width, seed + petalIndex, wilt);
+            const normal = localNormalToWorld(basis, sample.normal);
+            for (let hair = 0; hair < 2; hair++) {
+              const variation = (randomize() - 0.5) * 0.028;
+              const v = sideSign * (1 + variation);
+              const hairPoint = petalPoint(u, v, angle, length, width, seed + petalIndex, wilt);
+              const position = localToWorld(center, basis, hairPoint.position);
+              const offset = mul(normal, 0.012 + randomize() * 0.02);
+              const tint = randomize();
+              cloud.add(add(position, offset),
+                localNormalToWorld(basis, hairPoint.normal),
+                [mix(0.66, 1.0, tint), mix(0.48, 0.86, tint), 1.0],
+                0.009 + randomize() * 0.009, 0.92, 0.84);
+            }
+          }
+        }
+
+        for (let i = 0; i < (wilt ? 68 : 112); i++) {
+          const u = 0.12 + randomize() * 0.54;
+          const v = (randomize() * 1.5 - 0.75) * (0.65 + 0.35 * Math.sin(Math.PI * u));
+          const sample = petalPoint(u, v, angle, length, width, seed + petalIndex, wilt);
+          const position = localToWorld(center, basis, sample.position);
+          const spot = randomize();
+          const color = spot > 0.5 ? [0.28, 0.008, 0.065] : [0.43, 0.018, 0.11];
+          cloud.add(add(position, mul(localNormalToWorld(basis, sample.normal), 0.014)),
+            localNormalToWorld(basis, sample.normal), color, 0.018 + randomize() * 0.02, 0.02);
+        }
+
+        for (let i = 2; i < 76; i++) {
+          const u = i / 78;
+          const sample = petalPoint(u, 0, angle, length, width, seed + petalIndex, wilt);
+          const position = localToWorld(center, basis, sample.position);
+          const centerlineColor = u < 0.28 ? [0.82, 0.63, 0.24] : [0.82, 0.22, 0.40];
+          cloud.add(add(position, mul(localNormalToWorld(basis, sample.normal), 0.014)),
+            localNormalToWorld(basis, sample.normal), centerlineColor, 0.009, 0.025, 0.72);
+        }
+      }
+
+      function tube(cloud, pointAt, radius, color, seed, rings = 70, sides = 8, glow = 0) {
+        for (let i = 0; i <= rings; i++) {
+          const t = i / rings;
+          const position = pointAt(t);
+          const tangent = norm(sub(pointAt(Math.min(1, t + 0.002)), pointAt(Math.max(0, t - 0.002))));
+          let right = cross(tangent, [0, 0, 1]);
+          if (Math.hypot(...right) < 0.001) right = cross(tangent, [0, 1, 0]);
+          right = norm(right);
+          const up = norm(cross(tangent, right));
+          const localRadius = radius * (0.82 + 0.18 * Math.sin(Math.PI * t));
+          for (let j = 0; j < sides; j++) {
+            const angle = 2 * Math.PI * j / sides;
+            const normal = add(mul(right, Math.cos(angle)), mul(up, Math.sin(angle)));
+            const p = add(position, mul(normal, localRadius));
+            const shade = 0.92 + 0.08 * Math.sin(angle * 2 + seed + t * 2);
+            cloud.add(p, normal, color.map(channel => channel * shade),
+              0.022 + (j % 3) * 0.003, glow);
+          }
+        }
+      }
+
+      function addAnther(cloud, center, direction, seed) {
+        const axis = norm(direction);
+        let right = norm(cross(axis, [0, 1, 0]));
+        if (Math.hypot(...right) < 0.001) right = [1, 0, 0];
+        const up = norm(cross(axis, right));
+        const rng = random(seed);
+        for (let lat = 0; lat <= 12; lat++) {
+          const theta = -Math.PI / 2 + Math.PI * lat / 12;
+          for (let lon = 0; lon < 18; lon++) {
+            const phi = 2 * Math.PI * lon / 18;
+            const n = norm(add(mul(axis, Math.sin(theta)),
+              add(mul(right, Math.cos(theta) * Math.cos(phi)),
+                mul(up, Math.cos(theta) * Math.sin(phi)))));
+            const p = add(center, add(mul(axis, 0.075 * Math.sin(theta)),
+              add(mul(right, 0.035 * Math.cos(theta) * Math.cos(phi)),
+                mul(up, 0.035 * Math.cos(theta) * Math.sin(phi)))));
+            const variation = 0.91 + rng() * 0.12;
+            cloud.add(p, n, [0.76 * variation, 0.29 * variation, 0.085 * variation],
+              0.028 + rng() * 0.014, 0.02);
+          }
+        }
+      }
+
+      function addFlowerCenter(cloud, center, basis, scale, seed, palette) {
+        const rng = random(seed + 51);
+        for (let ring = 0; ring < 14; ring++) {
+          const radius = 0.035 + ring * 0.012;
+          const count = 18 + ring * 3;
+          for (let i = 0; i < count; i++) {
+            const angle = i * Math.PI * 2 / count + ring * 0.31;
+            const z = 0.06 + 0.12 * Math.sqrt(Math.max(0, 1 - radius * radius / 0.035));
+            const p = localToWorld(center, basis, [
+              Math.cos(angle) * radius * scale,
+              Math.sin(angle) * radius * scale,
+              z * scale
+            ]);
+            const color = ring < 4 ? [0.80, 0.70, 0.22] : [0.48, 0.60, 0.15];
+            cloud.add(p, basis.normal, color.map(c => c * (0.9 + rng() * 0.16)),
+              0.026 + rng() * 0.015, 0.02);
+          }
+        }
+
+        const filamentColor = [0.88, 0.75, 0.30];
+        for (let i = 0; i < 6; i++) {
+          const angle = i * Math.PI / 3 + seed * 0.71;
+          const radial = add(mul(basis.right, Math.cos(angle)), mul(basis.up, Math.sin(angle)));
+          const start = localToWorld(center, basis, [0, 0, 0.10 * scale]);
+          const length = scale * (0.48 + (i % 3) * 0.065);
+          const curve = t => add(start, add(
+            mul(basis.normal, length * t),
+            mul(radial, 0.19 * scale * Math.sin(Math.PI * t) + 0.13 * scale * t)
+          ));
+          tube(cloud, curve, 0.012 * scale, filamentColor, i, 28, 6);
+          const end = curve(1);
+          addAnther(cloud, end, add(mul(basis.normal, 0.65), mul(radial, 0.6)), seed * 43 + i);
+        }
+
+        const pistil = t => localToWorld(center, basis, [
+          0.015 * Math.sin(t * Math.PI),
+          0.012 * Math.sin(t * 3),
+          0.12 * scale + t * 0.60 * scale
+        ]);
+        tube(cloud, pistil, 0.019 * scale, [0.37, 0.63, 0.19], seed, 38, 8);
+        const tip = pistil(1);
+        for (let i = 0; i < 48; i++) {
+          const angle = i * 2.399;
+          const offset = [Math.cos(angle) * 0.023, Math.sin(angle) * 0.023, 0.01 * Math.sin(i)];
+          cloud.add(add(tip, localToWorld([0, 0, 0], basis, offset)),
+            basis.normal, [0.66, 0.80, 0.23], 0.03, 0.04);
+        }
+      }
+
+      function addOpenFlower(cloud, flower, seed, wilt = 0) {
+        const basis = flowerBasis(flower.direction);
+        const palette = wilt
+          ? { base: [0.48, 0.39, 0.075], edge: [0.75, 0.64, 0.18] }
+          : { base: [0.48, 0.012, 0.145], edge: [0.98, 0.20, 0.49] };
+        for (let i = 0; i < 6; i++) {
+          const angle = Math.PI * 2 * i / 6 + flower.rotation;
+          addPetal(cloud, flower.center, basis, angle, flower.scale, palette,
+            seed + i * 13, wilt * (0.7 + (i % 3) * 0.18), i);
+        }
+        addFlowerCenter(cloud, flower.center, basis, flower.scale, seed, palette);
+      }
+
+      function bezier(a, b, c, d, t) {
+        const s = 1 - t;
+        return add(add(mul(a, s * s * s), mul(b, 3 * s * s * t)),
+          add(mul(c, 3 * s * t * t), mul(d, t * t * t)));
+      }
+
+      function addLeaf(cloud, start, basis, angle, length, width, seed) {
+        const direction = [Math.cos(angle), Math.sin(angle), 0];
+        const side = [-Math.sin(angle), Math.cos(angle), 0];
+        const rng = random(seed);
+        for (let iu = 1; iu < 72; iu++) {
+          const u = iu / 72;
+          const shape = Math.pow(Math.sin(Math.PI * u), 0.8);
+          for (let iv = 0; iv <= 18; iv++) {
+            const v = -1 + iv / 9;
+            const lateral = v * width * shape;
+            const p = add(start, add(mul(direction, length * u),
+              add(mul(side, lateral), [0, 0.12 * Math.sin(Math.PI * u) + 0.08 * u])));
+            const nLocal = norm([-0.16 * v, -0.35 * Math.sin(Math.PI * u), 1]);
+            const normal = localNormalToWorld(basis, nLocal);
+            const vein = 1 - Math.min(1, Math.abs(v) * 2.4);
+            const green = [mix(0.035, 0.11, vein), mix(0.16, 0.34, vein), mix(0.055, 0.12, vein)];
+            cloud.add(p, normal, green.map(c => c * (0.90 + rng() * 0.13)),
+              0.023 + rng() * 0.012, 0.01);
+          }
+        }
+      }
+
+      function addBud(cloud, center, basis, seed) {
+        const rng = random(seed);
+        const base = add(center, mul(basis.up, -0.28));
+        for (let row = 0; row <= 88; row++) {
+          const t = row / 88;
+          const y = t * 0.82;
+          const radius = 0.19 * Math.pow(Math.sin(Math.PI * (0.08 + 0.88 * t)), 0.72)
+            * (0.75 + 0.35 * t);
+          for (let around = 0; around < 68; around++) {
+            const phi = around * Math.PI * 2 / 68;
+            const nLocal = norm([Math.cos(phi), Math.sin(phi), 0.22]);
+            const local = [
+              Math.cos(phi) * radius,
+              y,
+              Math.sin(phi) * radius + 0.035 * Math.sin(phi * 3 + t * 4)
+            ];
+            const p = add(base, add(mul(basis.right, local[0]),
+              add(mul(basis.up, local[1]), mul(basis.normal, local[2]))));
+            const seam = Math.pow(Math.max(0, Math.cos(phi * 3 + 0.25)), 18);
+            const color = [mix(0.075, 0.31, seam), mix(0.22, 0.49, seam), mix(0.075, 0.13, seam)];
+            cloud.add(p, localNormalToWorld(basis, nLocal),
+              color.map(c => c * (0.91 + rng() * 0.15)), 0.025 + rng() * 0.012, 0.01);
+          }
+        }
+        tube(cloud, t => add(center, mul(basis.up, -0.32 - 0.27 * t)),
+          0.031, [0.055, 0.20, 0.07], seed, 38, 8);
+        for (let i = 0; i < 6; i++) {
+          const angle = i * Math.PI / 3;
+          const leafStart = add(center, mul(basis.up, -0.20));
+          const leafBasis = flowerBasis(add(basis.up, mul(basis.right, Math.cos(angle) * 0.7)));
+          addLeaf(cloud, leafStart, leafBasis, angle, 0.56, 0.095, seed + i * 39);
+        }
+      }
+
+      function addGlitch(cloud) {
+        const rng = random(81273);
+        const rows = [
+          { y: 1.92, z: -0.50, width: 0.88 },
+          { y: 0.98, z: -0.58, width: 0.82 },
+          { y: -0.08, z: -0.54, width: 0.92 },
+          { y: -1.82, z: -0.48, width: 0.70 }
+        ];
+        for (let row = 0; row < rows.length; row++) {
+          const line = rows[row];
+          const breaks = [0.19 + rng() * 0.06, 0.51 + rng() * 0.08, 0.81 + rng() * 0.05];
+          for (let i = 0; i < 230; i++) {
+            const t = i / 229;
+            if (breaks.some(b => Math.abs(t - b) < 0.012)) continue;
+            const x = mix(-line.width, line.width, t);
+            const y = line.y + Math.sin(t * 44 + row) * 0.012 + (rng() - 0.5) * 0.01;
+            const color = row % 2
+              ? [0.68, 0.38 + rng() * 0.1, 0.92]
+              : [0.94, 0.49, 0.77];
+            cloud.add([x, y, line.z + (rng() - 0.5) * 0.02], [0, 0, 1],
+              color, 0.012 + rng() * 0.01, 0.88, 0.28);
+          }
+          for (let i = 0; i < 8; i++) {
+            const t = breaks[i % breaks.length] + (rng() - 0.5) * 0.03;
+            const x = mix(-line.width, line.width, t);
+            cloud.add([x, line.y, line.z + 0.025], [0, 0, 1],
+              [0.92, 0.66, 1.0], 0.025, 0.96, 0.68);
+          }
+        }
+      }
+
+      function buildBouquet() {
+        const cloud = new PointCloud();
+        const flowers = [
+          { center: [-0.57, 1.30, 0.25], direction: [-0.22, 0.12, 0.97], scale: 0.88, rotation: 0.12 },
+          { center: [0.57, 0.43, 0.53], direction: [0.35, 0.18, 0.92], scale: 0.82, rotation: -0.10 },
+          { center: [-0.43, -0.72, 0.43], direction: [-0.26, -0.18, 0.95], scale: 0.80, rotation: 0.22 },
+          { center: [0.67, -1.40, 0.28], direction: [0.38, -0.48, 0.79], scale: 0.61, rotation: 0.34 }
+        ];
+        addGlitch(cloud);
+        flowers.forEach((flower, i) => addOpenFlower(cloud, flower, 230 + i * 71, i === 3 ? 0.82 : 0));
+
+        const budCenter = [0.24, 2.23, 0.12];
+        const budBasis = flowerBasis([0.02, 0.18, 0.98]);
+        addBud(cloud, budCenter, budBasis, 477);
+
+        const stemBase = [0.02, -2.62, -0.02];
+        flowers.forEach((flower, i) => {
+          const from = add(flower.center, mul(norm(flower.direction), -0.14));
+          const offset = (i - 1.5) * 0.12;
+          const a = [stemBase[0] + offset * 0.42, stemBase[1], stemBase[2]];
+          const b = [stemBase[0] + offset * 2.1, -1.48, -0.08 + i * 0.025];
+          const c = [flower.center[0] - offset * 0.8, -1.08 + i * 0.22, 0.10];
+          tube(cloud, t => bezier(a, b, c, from, t), 0.027 + (i === 3 ? 0.003 : 0),
+            [0.045, 0.19, 0.065], 930 + i, 176, 9);
+        });
+        const budTip = add(budCenter, mul(budBasis.up, -0.48));
+        tube(cloud, t => bezier([stemBase[0], stemBase[1], stemBase[2]],
+          [-0.06, -1.32, -0.10], [0.25, 0.20, -0.06], budTip, t),
+          0.027, [0.04, 0.18, 0.055], 882, 196, 9);
+
+        const leafBasis = flowerBasis([0.12, 0.03, 0.99]);
+        addLeaf(cloud, [-0.10, -1.60, 0.04], leafBasis, 2.48, 1.08, 0.15, 310);
+        addLeaf(cloud, [0.08, -1.97, 0.10], leafBasis, 0.56, 0.89, 0.13, 374);
+        addLeaf(cloud, [-0.12, -0.94, -0.02], leafBasis, -2.30, 0.82, 0.12, 411);
+        addLeaf(cloud, [0.16, -0.36, 0.06], leafBasis, 2.76, 0.74, 0.105, 452);
+
+        const tie = t => [stemBase[0] + 0.045 * Math.cos(t * Math.PI * 2),
+          -2.36 + 0.04 * Math.sin(t * Math.PI * 2), 0.02 + 0.045 * Math.sin(t * Math.PI * 2)];
+        for (let i = 0; i < 4; i++) {
+          tube(cloud, t => tie(t + i * 0.13), 0.012, [0.31, 0.31, 0.12], 70 + i, 64, 6);
+        }
+        return cloud;
+      }
+
+      function perspective(fov, aspect, near, far) {
+        const f = 1 / Math.tan(fov / 2);
+        const out = new Float32Array(16);
+        out[0] = f / aspect;
+        out[5] = f;
+        out[10] = (far + near) / (near - far);
+        out[11] = -1;
+        out[14] = 2 * far * near / (near - far);
+        return out;
+      }
+
+      function rotationMatrix(yaw, pitch) {
+        const cy = Math.cos(yaw), sy = Math.sin(yaw);
+        const cx = Math.cos(pitch), sx = Math.sin(pitch);
+        return new Float32Array([
+          cy, sx * sy, -cx * sy, 0,
+          0, cx, sx, 0,
+          sy, -sx * cy, cx * cy, 0,
+          0, 0, 0, 1
+        ]);
+      }
+
+      function viewMatrix(distance) {
+        const matrix = new Float32Array(16);
+        matrix[0] = 1;
+        matrix[5] = 1;
+        matrix[10] = 1;
+        matrix[14] = -distance;
+        matrix[15] = 1;
+        return matrix;
+      }
+
+      let program;
+      try {
+        program = makeProgram();
+      } catch (error) {
+        message.textContent = error.message;
+        message.hidden = false;
+        console.error(error);
+        return;
+      }
+
+      const points = buildBouquet();
+      const vao = gl.createVertexArray();
+      const buffer = gl.createBuffer();
+      gl.bindVertexArray(vao);
+      gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+      gl.bufferData(gl.ARRAY_BUFFER, points.data.subarray(0, points.count * 12), gl.STATIC_DRAW);
+      const stride = 12 * Float32Array.BYTES_PER_ELEMENT;
+      const attributes = [
+        { location: 0, size: 3, offset: 0 },
+        { location: 1, size: 3, offset: 3 },
+        { location: 2, size: 4, offset: 6 },
+        { location: 3, size: 1, offset: 10 },
+        { location: 4, size: 1, offset: 11 }
+      ];
+      attributes.forEach(attribute => {
+        gl.enableVertexAttribArray(attribute.location);
+        gl.vertexAttribPointer(attribute.location, attribute.size, gl.FLOAT, false, stride,
+          attribute.offset * Float32Array.BYTES_PER_ELEMENT);
+      });
+      gl.bindVertexArray(null);
+
+      const projectionLocation = gl.getUniformLocation(program, "uProjection");
+      const viewLocation = gl.getUniformLocation(program, "uView");
+      const rotationLocation = gl.getUniformLocation(program, "uRotation");
+      const viewportLocation = gl.getUniformLocation(program, "uViewport");
+      let width = 0;
+      let height = 0;
+      let yaw = -0.10;
+      let pitch = 0.04;
+      let distance = 8.7;
+      let yawVelocity = 0;
+      let pitchVelocity = 0;
+      let lastInput = performance.now();
+      let previousFrame = lastInput;
+      let reducedMotion = matchMedia("(prefers-reduced-motion: reduce)").matches;
+      const pointers = new Map();
+      let pinchDistance = 0;
+      let active = false;
+
+      function resize() {
+        const pixelRatio = Math.min(window.devicePixelRatio || 1, 1.6);
+        const nextWidth = Math.max(1, Math.round(stage.clientWidth * pixelRatio));
+        const nextHeight = Math.max(1, Math.round(stage.clientHeight * pixelRatio));
+        if (canvas.width === nextWidth && canvas.height === nextHeight) return;
+        canvas.width = nextWidth;
+        canvas.height = nextHeight;
+        width = nextWidth;
+        height = nextHeight;
+        gl.viewport(0, 0, width, height);
+      }
+
+      new ResizeObserver(resize).observe(stage);
+      resize();
+
+      function zoomBy(factor) {
+        distance = clamp(distance * factor, 5.1, 12.5);
+        lastInput = performance.now();
+      }
+
+      function pointDistance(a, b) {
+        return Math.hypot(a.x - b.x, a.y - b.y);
+      }
+
+      canvas.addEventListener("pointerdown", event => {
+        if (event.pointerType === "mouse" && event.button !== 0) return;
+        canvas.setPointerCapture(event.pointerId);
+        pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+        active = true;
+        lastInput = performance.now();
+        yawVelocity = 0;
+        pitchVelocity = 0;
+        if (pointers.size === 2) {
+          const [a, b] = [...pointers.values()];
+          pinchDistance = pointDistance(a, b);
+        }
+      });
+
+      canvas.addEventListener("pointermove", event => {
+        if (!pointers.has(event.pointerId)) return;
+        const previous = pointers.get(event.pointerId);
+        const current = { x: event.clientX, y: event.clientY };
+        pointers.set(event.pointerId, current);
+        lastInput = performance.now();
+        if (pointers.size >= 2) {
+          const [a, b] = [...pointers.values()];
+          const nextDistance = pointDistance(a, b);
+          if (pinchDistance > 0 && nextDistance > 0) zoomBy(pinchDistance / nextDistance);
+          pinchDistance = nextDistance;
+          return;
+        }
+        const dx = current.x - previous.x;
+        const dy = current.y - previous.y;
+        yaw += dx * 0.008;
+        pitch = clamp(pitch + dy * 0.0065, -Math.PI / 3, Math.PI / 3);
+        const elapsed = Math.max(8, event.timeStamp - (previous.timeStamp || event.timeStamp - 16));
+        yawVelocity = dx * 0.008 / elapsed * 16;
+        pitchVelocity = dy * 0.0065 / elapsed * 16;
+        current.timeStamp = event.timeStamp;
+      });
+
+      function endPointer(event) {
+        if (!pointers.has(event.pointerId)) return;
+        pointers.delete(event.pointerId);
+        pinchDistance = 0;
+        if (pointers.size === 1) {
+          const [id, point] = pointers.entries().next().value;
+          pointers.set(id, { x: point.x, y: point.y });
+          yawVelocity = 0;
+          pitchVelocity = 0;
+        } else if (pointers.size === 0) {
+          active = false;
+          lastInput = performance.now();
+        }
+      }
+
+      canvas.addEventListener("pointerup", endPointer);
+      canvas.addEventListener("pointercancel", endPointer);
+      canvas.addEventListener("lostpointercapture", endPointer);
+      canvas.addEventListener("wheel", event => {
+        event.preventDefault();
+        zoomBy(Math.exp(event.deltaY * 0.0012));
+      }, { passive: false });
+
+      document.addEventListener("visibilitychange", () => {
+        previousFrame = performance.now();
+      });
+      document.addEventListener("visibilitychange", () => {
+        reducedMotion = matchMedia("(prefers-reduced-motion: reduce)").matches;
+      });
+
+      function render(now) {
+        requestAnimationFrame(render);
+        resize();
+        const delta = Math.min((now - previousFrame) / 16.6667, 2.5);
+        previousFrame = now;
+        if (!active && document.visibilityState === "visible") {
+          yaw += yawVelocity * delta;
+          pitch = clamp(pitch + pitchVelocity * delta, -Math.PI / 3, Math.PI / 3);
+          const damping = Math.pow(0.92, delta);
+          yawVelocity *= damping;
+          pitchVelocity *= damping;
+          if (Math.abs(yawVelocity) < 0.00008) yawVelocity = 0;
+          if (Math.abs(pitchVelocity) < 0.00008) pitchVelocity = 0;
+          if (!reducedMotion && now - lastInput > 3300
+              && Math.abs(yawVelocity) < 0.001 && Math.abs(pitchVelocity) < 0.001) {
+            yaw += delta * 0.0009;
+          }
+        }
+
+        gl.clearColor(0.025, 0.018, 0.035, 1);
+        gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+        gl.enable(gl.DEPTH_TEST);
+        gl.depthFunc(gl.LEQUAL);
+        gl.enable(gl.BLEND);
+        gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+        gl.depthMask(true);
+        gl.useProgram(program);
+        gl.uniformMatrix4fv(projectionLocation, false,
+          perspective(0.768, width / height, 0.1, 60));
+        gl.uniformMatrix4fv(viewLocation, false, viewMatrix(distance));
+        gl.uniformMatrix4fv(rotationLocation, false, rotationMatrix(yaw, pitch));
+        gl.uniform2f(viewportLocation, width, height);
+        gl.bindVertexArray(vao);
+        gl.drawArrays(gl.POINTS, 0, points.count);
+        gl.bindVertexArray(null);
+      }
+
+      requestAnimationFrame(render);
+    })();
+  </script>
+</body>
+</html>
